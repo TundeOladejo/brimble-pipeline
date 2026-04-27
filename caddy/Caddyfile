@@ -1,0 +1,45 @@
+# Brimble Pipeline — Caddy ingress
+#
+# Caddy serves as the single point of ingress:
+#   - / and /api/* → frontend / backend (via internal routing)
+#   - /deploy/<id>/* → dynamically registered per-deployment routes
+#     (managed at runtime via the Caddy Admin API from the backend)
+#
+# The admin API is exposed on :2019 (internal only, not published to host).
+
+{
+    # Global options
+    admin 0.0.0.0:2019
+    auto_https off          # No TLS in local dev
+    log {
+        output stdout
+        format console
+        level INFO
+    }
+}
+
+:80 {
+    # ── Frontend ──────────────────────────────────────────────────────────────
+    # Serve the React SPA
+    handle / {
+        reverse_proxy frontend:80
+    }
+
+    # ── Backend API ───────────────────────────────────────────────────────────
+    handle /api/* {
+        reverse_proxy backend:3001
+    }
+
+    # ── Deployment routes ─────────────────────────────────────────────────────
+    # /deploy/<id>/* routes are added dynamically by the backend via the
+    # Caddy Admin API. They proxy to the running container on the host.
+    # This catch-all ensures unregistered paths return a clean 404.
+    handle /deploy/* {
+        respond "Deployment not found or not yet running" 404
+    }
+
+    # ── Fallback ──────────────────────────────────────────────────────────────
+    handle {
+        reverse_proxy frontend:80
+    }
+}

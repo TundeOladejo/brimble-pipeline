@@ -1,0 +1,90 @@
+# ── Brimble Pipeline ──────────────────────────────────────────────────────────
+#
+# Bring up the full stack:
+#   docker compose up --build
+#
+# Services:
+#   caddy    — single point of ingress on :80, admin API on :2019 (internal)
+#   frontend — Vite/React SPA served by nginx
+#   backend  — Fastify API + pipeline runner
+#
+# The backend mounts the Docker socket so it can run containers on the host.
+# Deployed containers bind to random host ports; Caddy routes to them via
+# host.docker.internal:<port>.
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - pipeline
+    depends_on:
+      - frontend
+      - backend
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:80/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    networks:
+      - pipeline
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:80"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      PORT: "3001"
+      HOST: "0.0.0.0"
+      NODE_ENV: "production"
+      DB_PATH: "/data/pipeline.db"
+      WORK_DIR: "/workspace"
+      DOCKER_SOCKET: "/var/run/docker.sock"
+      CADDY_ADMIN_URL: "http://caddy:2019"
+      # Deployed containers are accessed via host.docker.internal from Caddy.
+      # On Linux, add --add-host=host.docker.internal:host-gateway to the
+      # backend service if host.docker.internal doesn't resolve automatically.
+      CADDY_BASE_DOMAIN: "localhost"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - pipeline_data:/data
+      - pipeline_workspace:/workspace
+    networks:
+      - pipeline
+    # On Linux, host.docker.internal needs an explicit mapping
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  caddy_data:
+  caddy_config:
+  pipeline_data:
+  pipeline_workspace:
+
+networks:
+  pipeline:
+    driver: bridge

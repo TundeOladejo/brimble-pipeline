@@ -1,0 +1,12 @@
+{
+  "name": "brimble-sample-app",
+  "version": "1.0.0",
+  "description": "A minimal Node.js app to test the Brimble pipeline",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
