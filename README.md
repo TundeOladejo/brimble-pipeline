@@ -226,10 +226,6 @@ A few things worth flagging:
 
 **The impact** — this isn't a minor UX issue. Signup is the first thing every new user does. If this is reproducible across multiple attempts (it was for me), it's actively losing signups.
 
-**Likely root cause** — the chunk hash `CriA0d09` suggests a content-hashed build artifact. Most probable cause is a stale CDN cache serving an old HTML entry point that references a chunk from a newer build that has since been redeployed. The fix is either aggressive cache invalidation on deploy or ensuring the HTML entry point and its chunks are always deployed atomically so they never get out of sync.
-
-I reached out to @pipe_dev on Twitter as suggested in the task brief to flag this before submitting.
-
 ---
 
 ## License
