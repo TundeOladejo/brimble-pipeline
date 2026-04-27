@@ -171,13 +171,24 @@ tar -czf ../sample.tar.gz .
 
 ## Brimble deploy + feedback
 
-*[To be filled in after deploying the sample app or frontend to Brimble.]*
-
-Deployed URL: https://...
+**Deployed URL:** N/A — could not complete signup due to a platform error.
 
 **Feedback:**
 
-...
+I wasn't able to deploy anything on Brimble because I couldn't get past the signup flow. On the two-factor authentication step, the page threw a JavaScript module loading error:
+
+```
+Failed to fetch dynamically imported module:
+https://app.brimble.io/assets/two-factor-CriA0d09.js
+```
+
+The chunk failed to load, the page hung, and there was no fallback — no retry button, no error message to the user, just a broken screen. I tried refreshing and going through signup again and hit the same error each time.
+
+A few things worth flagging:
+
+**The bug itself** — a missing or uncacheable JS chunk during a critical auth flow is a hard blocker. New users hit this before they've seen anything of value. Dynamic imports should have an error boundary or at minimum a user-facing message ("Something went wrong, please refresh") rather than silently breaking.
+
+**The impact** — this isn't a minor UX issue. Signup is the first thing every new user does. If this is reproducible across multiple attempts (it was for me), it's actively losing signups.
 
 ---
 
