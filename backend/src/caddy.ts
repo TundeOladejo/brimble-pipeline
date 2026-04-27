@@ -13,6 +13,10 @@
 
 const CADDY_ADMIN = process.env.CADDY_ADMIN_URL ?? "http://caddy:2019";
 
+const CADDY_HEADERS = {
+  "Content-Type": "application/json",
+};
+
 interface CaddyRoute {
   "@id": string;
   match: Array<{ path: string[] }>;
@@ -78,17 +82,18 @@ export async function updateCaddyRoute(
   // Try PATCH first (update existing), fall back to POST (create new)
   const patchRes = await fetch(`${CADDY_ADMIN}/id/${id}`, {
     method: "PATCH",
-    headers: { "Content-Type": "application/json" },
+    headers: CADDY_HEADERS,
     body: JSON.stringify(route),
   });
 
   if (!patchRes.ok) {
-    // Route doesn't exist yet — add it to the server's routes array
+    // Route doesn't exist yet — prepend it to srv0's routes array
+    // (Caddy names the server "srv0" when configured via Caddyfile)
     const postRes = await fetch(
-      `${CADDY_ADMIN}/config/apps/http/servers/main/routes/0`,
+      `${CADDY_ADMIN}/config/apps/http/servers/srv0/routes/0`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: CADDY_HEADERS,
         body: JSON.stringify(route),
       }
     );
@@ -104,7 +109,10 @@ export async function updateCaddyRoute(
 
 export async function removeCaddyRoute(deploymentId: string): Promise<void> {
   const id = routeId(deploymentId);
-  await fetch(`${CADDY_ADMIN}/id/${id}`, { method: "DELETE" }).catch(() => {
+  await fetch(`${CADDY_ADMIN}/id/${id}`, {
+    method: "DELETE",
+    headers: CADDY_HEADERS,
+  }).catch(() => {
     // Best-effort — if Caddy is down we still want the deployment marked stopped
   });
 }

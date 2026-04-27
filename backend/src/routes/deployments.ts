@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { nanoid } from "nanoid";
 import path from "path";
 import fs from "fs";
+import { execFile } from "child_process";
 import { fileURLToPath } from "url";
 import { z } from "zod";
 import {
@@ -27,16 +28,6 @@ export async function deploymentsRoutes(app: FastifyInstance) {
   app.get("/api/deployments", async (_req, reply) => {
     return reply.send(listDeployments());
   });
-
-  // ── GET /api/deployments/:id ──────────────────────────────────────────────
-  app.get<{ Params: { id: string } }>(
-    "/api/deployments/:id",
-    async (req, reply) => {
-      const dep = getDeployment(req.params.id);
-      if (!dep) return reply.status(404).send({ error: "Not found" });
-      return reply.send(dep);
-    }
-  );
 
   // ── POST /api/deployments (Git URL) ───────────────────────────────────────
   app.post("/api/deployments", async (req, reply) => {
@@ -64,6 +55,8 @@ export async function deploymentsRoutes(app: FastifyInstance) {
   });
 
   // ── POST /api/deployments/upload (file upload) ────────────────────────────
+  // IMPORTANT: must be registered before /api/deployments/:id so Fastify
+  // doesn't swallow "upload" as the :id parameter.
   app.post("/api/deployments/upload", async (req, reply) => {
     const data = await req.file();
     if (!data) return reply.status(400).send({ error: "No file uploaded" });
@@ -72,7 +65,7 @@ export async function deploymentsRoutes(app: FastifyInstance) {
     const workDir = path.join(WORK_DIR, id);
     fs.mkdirSync(workDir, { recursive: true });
 
-    // Accept a .tar.gz or .zip — for simplicity we handle .tar.gz
+    // Accept a .tar.gz — save then extract
     const uploadPath = path.join(workDir, "upload.tar.gz");
     await new Promise<void>((resolve, reject) => {
       const ws = fs.createWriteStream(uploadPath);
@@ -81,12 +74,16 @@ export async function deploymentsRoutes(app: FastifyInstance) {
       ws.on("error", reject);
     });
 
-    // Extract
-    const { execSync } = await import("child_process");
-    execSync(`tar -xzf upload.tar.gz`, { cwd: workDir });
+    // Extract using execFile (non-blocking)
+    await new Promise<void>((resolve, reject) => {
+      execFile("tar", ["-xzf", "upload.tar.gz"], { cwd: workDir }, (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
     fs.unlinkSync(uploadPath);
 
-    const name = data.filename.replace(/\.(tar\.gz|zip)$/, "") || "upload";
+    const name = data.filename.replace(/\.(tar\.gz|tgz)$/, "") || "upload";
 
     insertDeployment({
       id,
@@ -101,6 +98,16 @@ export async function deploymentsRoutes(app: FastifyInstance) {
 
     return reply.status(202).send(getDeployment(id));
   });
+
+  // ── GET /api/deployments/:id ──────────────────────────────────────────────
+  app.get<{ Params: { id: string } }>(
+    "/api/deployments/:id",
+    async (req, reply) => {
+      const dep = getDeployment(req.params.id);
+      if (!dep) return reply.status(404).send({ error: "Not found" });
+      return reply.send(dep);
+    }
+  );
 
   // ── DELETE /api/deployments/:id ───────────────────────────────────────────
   app.delete<{ Params: { id: string } }>(

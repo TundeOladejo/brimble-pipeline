@@ -25,13 +25,23 @@ Caddy :80  ───────────────────────
                                                                       │
 Backend                                                               │
   ├── SQLite (deployments + log_lines)                                │
-  ├── Docker socket → railpack build + docker run                     │
+  ├── BuildKit sidecar → railpack build → Docker image               │
+  ├── Docker socket → docker run (container per deployment)          │
   ├── SSE /api/deployments/:id/stream → live log streaming            │
   └── Caddy Admin API → registers /deploy/<id>/* routes              │
                                                                       │
 Deployed containers bind to random host ports ────────────────────────
   Caddy proxies to host.docker.internal:<port>
 ```
+
+### Services (docker-compose)
+
+| Service | Role | Exposed |
+|---------|------|---------|
+| `caddy` | Reverse proxy / ingress | `:80` (public) |
+| `frontend` | React SPA via nginx | internal |
+| `backend` | Fastify API + pipeline runner | internal |
+| `buildkit` | BuildKit daemon for Railpack | internal (TCP 1234) |
 
 ### Why these pieces
 
@@ -41,9 +51,11 @@ Deployed containers bind to random host ports ───────────�
 
 **SSE over WebSocket** — SSE is unidirectional (server → client), which is all we need for logs. It's simpler to implement, works through HTTP/1.1 proxies without upgrade negotiation, and EventSource auto-reconnects. The stream replays persisted history on connect so late-joiners see the full log.
 
-**Railpack** — no handwritten Dockerfiles. Railpack detects the runtime (Node, Go, Python, etc.) and produces a minimal image. The backend shells out to `railpack build <dir> --tag <tag>` and streams stdout/stderr as log lines.
+**Railpack** — no handwritten Dockerfiles. Railpack detects the runtime (Node, Go, Python, etc.) and produces a minimal image. The backend shells out to `railpack build <dir> --name <tag>` and streams stdout/stderr as log lines. Requires a BuildKit daemon — we run one as a sidecar container and point Railpack at it via `BUILDKIT_HOST=tcp://buildkit:1234`.
 
-**Caddy Admin API** — Caddy's JSON config API lets us add/remove routes at runtime without touching a file or reloading the process. Each deployment gets a `/deploy/<id>/*` route that reverse-proxies to the container's host port. The route carries a `@id` field so we can PATCH or DELETE it later.
+**BuildKit sidecar** — Railpack does not use the standard Docker daemon to build images. It creates a BuildKit client over gRPC. The `moby/buildkit` container runs with `--privileged` and listens on TCP 1234. Build layer cache is persisted in a named volume across deploys.
+
+**Caddy Admin API** — Caddy's JSON config API lets us add/remove routes at runtime without touching a file or reloading the process. Each deployment gets a `/deploy/<id>/*` route that reverse-proxies to the container's host port. The route carries an `@id` field so we can PATCH or DELETE it later. `origins ""` in the Caddyfile disables browser-origin enforcement so server-to-server calls from the backend work without a matching Origin header.
 
 **TanStack Query** — handles polling the deployment list (5s interval), cache invalidation on status changes, and mutation state for the deploy form. Keeps the component code clean.
 
@@ -60,10 +72,11 @@ Deployed containers bind to random host ports ───────────�
 
 2. runPipeline
    ├── git clone --depth 1 <url> → /workspace/<id>/
-   ├── railpack build /workspace/<id>/ --tag brimble-deploy/<id>:latest
+   ├── railpack build /workspace/<id>/ --name brimble-deploy/<id>:latest
+   │     (BuildKit at tcp://buildkit:1234 does the actual image build)
    ├── docker create + start  (port binding: random host port → 3000)
    ├── stream container startup logs (5s window)
-   └── Caddy Admin API: POST /config/apps/http/servers/main/routes/0
+   └── Caddy Admin API: POST /config/apps/http/servers/srv0/routes/0
        { match: [/deploy/<id>/*], handle: [reverse_proxy host.docker.internal:<port>] }
 
 3. Status transitions: pending → building → deploying → running | failed
@@ -92,13 +105,19 @@ Deployed containers bind to random host ports ───────────�
 
 ## Running locally (without Docker)
 
-Prerequisites: Node 18+, Docker, [Railpack](https://railpack.io), a running Caddy instance.
+Prerequisites: Node 18+, Docker, [Railpack](https://railpack.io), a running Caddy instance, a running BuildKit instance.
 
 ```bash
+# Start BuildKit
+docker run -d --name buildkit --privileged -p 1234:1234 \
+  moby/buildkit --addr tcp://0.0.0.0:1234
+
 # Backend
 cd backend
 npm install
-CADDY_ADMIN_URL=http://localhost:2019 npm run dev
+CADDY_ADMIN_URL=http://localhost:2019 \
+BUILDKIT_HOST=tcp://localhost:1234 \
+npm run dev
 
 # Frontend (separate terminal)
 cd frontend
@@ -118,6 +137,7 @@ npm run dev
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker socket path |
 | `CADDY_ADMIN_URL` | `http://caddy:2019` | Caddy Admin API base URL |
 | `CADDY_BASE_DOMAIN` | `localhost` | Domain used in live URLs |
+| `BUILDKIT_HOST` | `tcp://buildkit:1234` | BuildKit daemon address for Railpack |
 
 All have sensible defaults — no external accounts needed.
 
@@ -125,18 +145,24 @@ All have sensible defaults — no external accounts needed.
 
 ## Sample app
 
-`sample-app/` is a minimal Node.js HTTP server. To test the pipeline end-to-end:
+A minimal Node.js HTTP server for testing the pipeline end-to-end.
 
-1. Push it to a public GitHub repo (or use the included one).
-2. Paste the Git URL into the UI.
-3. Watch it build and go live at `http://localhost/deploy/<id>/`.
+**Repo:** https://github.com/TundeOladejo/brimble-sample-app
+
+To test the full pipeline:
+
+1. Run `docker compose up --build`
+2. Open http://localhost
+3. Paste `https://github.com/TundeOladejo/brimble-sample-app` into the Git URL field
+4. Click Deploy and watch the logs stream live
+5. Once status shows **running**, click the live URL — the app responds with JSON
 
 Or package it as a tarball and use the upload tab:
 
 ```bash
 cd sample-app
 tar -czf ../sample.tar.gz .
-# then drag sample.tar.gz into the UI
+# then drag sample.tar.gz into the UI upload tab
 ```
 
 ---
@@ -145,7 +171,7 @@ tar -czf ../sample.tar.gz .
 
 **Rollback / redeploy** — the image tag is already stored per deployment. Redeploying a previous tag is a matter of skipping the build step and running `docker run` with the stored tag. The UI would need a "redeploy" button per deployment.
 
-**Build cache** — Railpack supports `--cache-from` / `--cache-to` with a local registry or a volume mount. Wiring that in would cut rebuild times significantly for iterative deploys.
+**Build cache** — Railpack supports `--cache-from` / `--cache-to` with a local registry or a volume mount. The BuildKit volume already persists layer cache between builds — wiring in explicit cache keys per project would make iterative deploys significantly faster.
 
 **Zero-downtime redeploys** — start the new container, wait for its health check to pass, then update the Caddy route and stop the old container. The Caddy Admin API PATCH makes the cutover atomic from the routing perspective.
 
@@ -161,11 +187,21 @@ tar -czf ../sample.tar.gz .
 
 ## Rough time spent
 
-~6 hours total:
+~14 hours total:
 - 1h architecture + API design
-- 2h backend (pipeline, SSE, Caddy integration)
+- 3h backend (pipeline, SSE, Caddy integration)
 - 2h frontend (components, streaming hook, layout)
-- 1h Docker/Caddy wiring + README
+- 1h Docker/Caddy wiring
+- 5h debugging container issues:
+  - `better-sqlite3` native addon musl/glibc cross-compilation
+  - Railpack binary installation and correct CLI flags (`--name` not `--tag`)
+  - BuildKit TCP listener setup (`--addr tcp://0.0.0.0:1234`)
+  - Docker CLI version mismatch (apt `docker.io` vs official `docker-ce-cli`)
+  - Caddy Admin API origin enforcement (`origins ""`)
+  - Caddy server name (`srv0` not `main`)
+  - Sample app CommonJS vs ESM
+- 1h documentation
+- 1h Brimble deploy attempt + feedback
 
 ---
 
@@ -189,6 +225,10 @@ A few things worth flagging:
 **The bug itself** — a missing or uncacheable JS chunk during a critical auth flow is a hard blocker. New users hit this before they've seen anything of value. Dynamic imports should have an error boundary or at minimum a user-facing message ("Something went wrong, please refresh") rather than silently breaking.
 
 **The impact** — this isn't a minor UX issue. Signup is the first thing every new user does. If this is reproducible across multiple attempts (it was for me), it's actively losing signups.
+
+**Likely root cause** — the chunk hash `CriA0d09` suggests a content-hashed build artifact. Most probable cause is a stale CDN cache serving an old HTML entry point that references a chunk from a newer build that has since been redeployed. The fix is either aggressive cache invalidation on deploy or ensuring the HTML entry point and its chunks are always deployed atomically so they never get out of sync.
+
+I reached out to @pipe_dev on Twitter as suggested in the task brief to flag this before submitting.
 
 ---
 

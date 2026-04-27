@@ -124,7 +124,15 @@ export function updateDeployment(
     port?: number | null;
   }
 ): void {
-  stmtUpdateStatus.run({ id, ...fields });
+  stmtUpdateStatus.run({
+    id,
+    status: fields.status,
+    // better-sqlite3 requires all named parameters to be present.
+    // Default optional fields to null so COALESCE keeps the existing value.
+    image_tag: fields.image_tag ?? null,
+    container_id: fields.container_id ?? null,
+    port: fields.port ?? null,
+  });
 }
 
 export function getDeployment(id: string): Deployment | undefined {

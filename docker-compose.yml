@@ -7,6 +7,7 @@
 #   caddy    — single point of ingress on :80, admin API on :2019 (internal)
 #   frontend — Vite/React SPA served by nginx
 #   backend  — Fastify API + pipeline runner
+#   buildkit — BuildKit daemon required by Railpack to build images
 #
 # The backend mounts the Docker socket so it can run containers on the host.
 # Deployed containers bind to random host ports; Caddy routes to them via
@@ -14,6 +15,27 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 services:
+  # ── BuildKit ────────────────────────────────────────────────────────────────
+  # Railpack uses BuildKit (not the standard Docker daemon) to build images.
+  # It connects via BUILDKIT_HOST=tcp://buildkit:1234.
+  # --privileged is required for BuildKit to run its build sandboxes.
+  buildkit:
+    image: moby/buildkit:latest
+    restart: unless-stopped
+    privileged: true
+    # Tell buildkitd to listen on TCP so other containers can connect to it
+    command: ["--addr", "tcp://0.0.0.0:1234", "--addr", "unix:///run/buildkit/buildkitd.sock"]
+    networks:
+      - pipeline
+    volumes:
+      - buildkit_cache:/var/lib/buildkit
+    healthcheck:
+      test: ["CMD", "buildctl", "--addr", "tcp://0.0.0.0:1234", "debug", "workers"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
@@ -52,6 +74,9 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     restart: unless-stopped
+    depends_on:
+      buildkit:
+        condition: service_healthy
     environment:
       PORT: "3001"
       HOST: "0.0.0.0"
@@ -60,17 +85,16 @@ services:
       WORK_DIR: "/workspace"
       DOCKER_SOCKET: "/var/run/docker.sock"
       CADDY_ADMIN_URL: "http://caddy:2019"
-      # Deployed containers are accessed via host.docker.internal from Caddy.
-      # On Linux, add --add-host=host.docker.internal:host-gateway to the
-      # backend service if host.docker.internal doesn't resolve automatically.
       CADDY_BASE_DOMAIN: "localhost"
+      # Railpack requires a BuildKit daemon. We run one as a sidecar service
+      # and point Railpack at it via this env var.
+      BUILDKIT_HOST: "tcp://buildkit:1234"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - pipeline_data:/data
       - pipeline_workspace:/workspace
     networks:
       - pipeline
-    # On Linux, host.docker.internal needs an explicit mapping
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
@@ -84,6 +108,7 @@ volumes:
   caddy_config:
   pipeline_data:
   pipeline_workspace:
+  buildkit_cache:
 
 networks:
   pipeline:

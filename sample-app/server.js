@@ -1,12 +1,14 @@
+"use strict";
 /**
  * Minimal HTTP server — used to test the Brimble pipeline end-to-end.
  * Railpack detects this as a Node.js app and builds it without a Dockerfile.
+ * Uses CommonJS (require) so it works on any Node version without package.json flags.
  */
 
-import http from "http";
-import os from "os";
+const http = require("http");
+const os = require("os");
 
-const PORT = process.env.PORT ?? 3000;
+const PORT = process.env.PORT || 3000;
 
 const server = http.createServer((req, res) => {
   if (req.url === "/health") {
@@ -21,7 +23,7 @@ const server = http.createServer((req, res) => {
       hostname: os.hostname(),
       uptime: process.uptime().toFixed(1) + "s",
       node: process.version,
-      env: process.env.NODE_ENV ?? "development",
+      env: process.env.NODE_ENV || "development",
       timestamp: new Date().toISOString(),
     },
     null,
@@ -36,5 +38,5 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`Sample app listening on port ${PORT}`);
+  console.log("Sample app listening on port " + PORT);
 });

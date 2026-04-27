@@ -32,7 +32,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORK_DIR = process.env.WORK_DIR ?? path.join(__dirname, "../../workspace");
 const CADDY_BASE_DOMAIN = process.env.CADDY_BASE_DOMAIN ?? "localhost";
 
-const docker = new Docker({ socketPath: process.env.DOCKER_SOCKET ?? "/var/run/docker.sock" });
+const docker = new Docker({
+  socketPath: process.env.DOCKER_SOCKET ?? "/var/run/docker.sock",
+  version: "v1.44", // minimum API version — avoids "client too old" errors
+});
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -119,15 +122,16 @@ export async function runPipeline(deploymentId: string): Promise<void> {
     // ── Step 2: Railpack build ──────────────────────────────────────────────
     log(deploymentId, "=== Step 2/3: Building image with Railpack ===");
 
-    const imageTag = `brimble-deploy/${deploymentId}:latest`;
+    const imageTag = `brimble-deploy/${deploymentId.toLowerCase()}:latest`;
 
-    // railpack build <dir> --tag <tag>
-    // Railpack writes a Dockerfile + build context, then calls docker build.
+    // railpack build <dir> --name <tag>
+    // Requires BUILDKIT_HOST to be set (inherited from process.env via runProcess)
     const railpackCode = await runProcess(
       deploymentId,
       "railpack",
-      ["build", workDir, "--tag", imageTag],
-      workDir
+      ["build", workDir, "--name", imageTag],
+      workDir,
+      { BUILDKIT_HOST: process.env.BUILDKIT_HOST ?? "tcp://buildkit:1234" }
     );
 
     if (railpackCode !== 0) {
@@ -149,7 +153,7 @@ export async function runPipeline(deploymentId: string): Promise<void> {
 
     const container = await docker.createContainer({
       Image: imageTag,
-      name: `brimble-${deploymentId}`,
+      name: `brimble-${deploymentId.toLowerCase()}`,
       Env: [`PORT=3000`],
       ExposedPorts: { "3000/tcp": {} },
       HostConfig: {
@@ -188,7 +192,7 @@ export async function runPipeline(deploymentId: string): Promise<void> {
 
 async function stopExistingContainer(deploymentId: string): Promise<void> {
   try {
-    const existing = docker.getContainer(`brimble-${deploymentId}`);
+    const existing = docker.getContainer(`brimble-${deploymentId.toLowerCase()}`);
     const info = await existing.inspect();
     if (info.State.Running) {
       await existing.stop({ t: 5 });

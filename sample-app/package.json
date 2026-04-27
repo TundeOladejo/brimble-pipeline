@@ -2,6 +2,7 @@
   "name": "brimble-sample-app",
   "version": "1.0.0",
   "description": "A minimal Node.js app to test the Brimble pipeline",
+  "type": "module",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"

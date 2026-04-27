@@ -7,3 +7,5 @@ workspace/
 *.db-wal
 .env
 .env.local
+*.tar.gz
+*.tgz
